@@ -26,5 +26,6 @@
     <properties>
         <java.version>21</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <cloud-sql-socket-factory.version>1.31.0</cloud-sql-socket-factory.version>
     </properties>
 </project>

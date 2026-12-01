@@ -1,6 +1,7 @@
 'use strict';
 
-const API = '/api/v1';
+// Endereço do gateway definido em config.js (sem barra no final).
+const API = ((window.APP_CONFIG && window.APP_CONFIG.apiUrl) || '').replace(/\/+$/, '') + '/api/v1';
 const $ = (id) => document.getElementById(id);
 
 const PROCEDIMENTOS = {

@@ -35,6 +35,13 @@
             <artifactId>postgresql</artifactId>
             <scope>runtime</scope>
         </dependency>
+        <!-- No Cloud Run, conecta ao Cloud SQL pela conta de serviço, sem depender do IP de saída. -->
+        <dependency>
+            <groupId>com.google.cloud.sql</groupId>
+            <artifactId>postgres-socket-factory</artifactId>
+            <version>${cloud-sql-socket-factory.version}</version>
+            <scope>runtime</scope>
+        </dependency>
     </dependencies>
 
     <build>

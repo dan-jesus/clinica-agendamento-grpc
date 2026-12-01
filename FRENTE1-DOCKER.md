@@ -42,4 +42,20 @@ Todos os contêineres escutam `PORT` (padrão 8080). O frontend recebe `API_URL`
 
 ## Status
 
-Arquivos gerados a partir da estrutura do projeto e revisados estaticamente. Build e teste de execução ainda precisam ser realizados no computador do integrante (Docker não disponível no ambiente de geração). Não houve publicação nem alteração do repositório remoto.
+- Build das quatro imagens concluido com sucesso.
+- Cinco conteineres executados localmente via Docker Compose.
+- Login, cadastro, agendamento e consultas validados.
+- Persistencia comprovada diretamente no PostgreSQL.
+- Imagens publicadas no Artifact Registry em us-central1.
+- Tag inicial para deploy: d2f8cff0977a.
+- Versao final integrada com resiliencia ainda pendente.
+
+| Componente | Tamanho do conteudo |
+|---|---:|
+| Paciente Service | 194,95 MB |
+| Agenda Service | 195,02 MB |
+| API Gateway | 136,36 MB |
+| Frontend | 28,83 MB |
+
+A configuracao e implantacao dos servicos no Cloud Run
+sao responsabilidades da Frente 2.

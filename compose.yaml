@@ -1,0 +1,82 @@
+# Apenas desenvolvimento local. Nao utiliza GCP nem dados reais de pacientes.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: clinica_t2
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: local-clinica-dev
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d clinica_t2"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  paciente-service:
+    image: clinica-local/paciente-service:dev
+    build:
+      context: .
+      dockerfile: paciente-service/Dockerfile
+    environment:
+      PORT: '8080'
+      DB_URL: jdbc:postgresql://postgres:5432/clinica_t2
+      DB_USER: postgres
+      DB_PASSWORD: local-clinica-dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+  agenda-service:
+    image: clinica-local/agenda-service:dev
+    build:
+      context: .
+      dockerfile: agenda-service/Dockerfile
+    environment:
+      PORT: '8080'
+      DB_URL: jdbc:postgresql://postgres:5432/clinica_t2
+      DB_USER: postgres
+      DB_PASSWORD: local-clinica-dev
+      PACIENTE_GRPC_TARGET: static://paciente-service:8080
+      PACIENTE_GRPC_TLS: 'false'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      paciente-service:
+        condition: service_started
+  api-gateway:
+    image: clinica-local/api-gateway:dev
+    build:
+      context: .
+      dockerfile: api-gateway/Dockerfile
+    environment:
+      PORT: '8080'
+      PACIENTE_GRPC_TARGET: static://paciente-service:8080
+      AGENDA_GRPC_TARGET: static://agenda-service:8080
+      PACIENTE_GRPC_TLS: 'false'
+      AGENDA_GRPC_TLS: 'false'
+      CORS_ALLOWED_ORIGINS: http://localhost:5500,http://127.0.0.1:5500
+      APP_USERNAME: admin
+      APP_PASSWORD: admin
+      JWT_SECRET: segredo-exclusivo-desenvolvimento-local-nao-usar-em-producao
+    ports:
+      - '127.0.0.1:8080:8080'
+    depends_on:
+      agenda-service:
+        condition: service_started
+      paciente-service:
+        condition: service_started
+  frontend:
+    image: clinica-local/frontend:dev
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    environment:
+      PORT: '8080'
+      API_URL: http://localhost:8080
+    ports:
+      - '127.0.0.1:5500:8080'
+    depends_on:
+      api-gateway:
+        condition: service_started
+volumes:
+  pgdata:

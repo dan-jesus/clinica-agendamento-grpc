@@ -1,6 +1,7 @@
 package clinica.gateway.config;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
@@ -8,6 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
 import java.time.Duration;
+import java.util.List;
 
 /** Propriedades da aplicação (application.properties / variáveis de ambiente). */
 public final class AppProperties {
@@ -28,4 +30,9 @@ public final class AppProperties {
     @Validated
     @ConfigurationProperties("app.grpc")
     public record Grpc(@NotNull Duration deadline) {}
+
+    /** Endereços do frontend que podem chamar a API pelo navegador (CORS_ALLOWED_ORIGINS). */
+    @Validated
+    @ConfigurationProperties("app.cors")
+    public record Cors(@NotEmpty List<String> allowedOrigins) {}
 }

@@ -38,7 +38,7 @@ O script compila quatro imagens Linux AMD64, usa tag baseada no commit e publica
 
 ## Contrato para o deploy
 
-Todos os contêineres escutam `PORT` (padrão 8080). O frontend recebe `API_URL` (origem HTTPS do Gateway, sem `/api/v1`), e gera `config.js` no startup. Gateway recebe `CORS_ALLOWED_ORIGINS`, `PACIENTE_GRPC_TARGET`, `AGENDA_GRPC_TARGET`, `PACIENTE_GRPC_TLS`, `AGENDA_GRPC_TLS`, `APP_USERNAME`, `APP_PASSWORD`, `JWT_SECRET` e demais configurações do código. Agenda recebe também o destino de paciente; agenda/paciente recebem `DB_URL`, `DB_USER`, `DB_PASSWORD`. Configurar HTTP/2 nos serviços gRPC, TLS nos clientes para o endpoint Cloud Run na porta 443 e autorização entre serviços conforme a Frente 2. Credenciais devem ser definidas externamente, nunca na imagem. A autenticação IAM entre serviços e a configuração Cloud SQL são responsabilidade da Frente 2, não estão implementadas neste pacote.
+Todos os contêineres escutam `PORT` (padrão 8080). O frontend recebe `API_URL` (origem HTTPS do Gateway, sem `/api/v1`), e gera `config.js` no startup. Gateway recebe `CORS_ALLOWED_ORIGINS`, `PACIENTE_GRPC_TARGET`, `AGENDA_GRPC_TARGET`, `PACIENTE_GRPC_TLS`, `AGENDA_GRPC_TLS`, `APP_USERNAME`, `APP_PASSWORD`, `JWT_SECRET` e demais configurações do código. Agenda recebe também o destino de paciente; agenda/paciente recebem `DB_URL`, `DB_USER`, `DB_PASSWORD`. Configurar HTTP/2 nos serviços gRPC, TLS nos clientes para o endpoint Cloud Run na porta 443 e autorização entre serviços conforme a Frente 2. Credenciais devem ser definidas externamente, nunca na imagem. A conexão com o Cloud SQL (Cloud SQL Connector + conexão no painel do Cloud Run) foi configurada pela Frente 2; os serviços são públicos, como pede o enunciado, sem autenticação IAM entre eles.
 
 ## Status
 
@@ -47,8 +47,8 @@ Todos os contêineres escutam `PORT` (padrão 8080). O frontend recebe `API_URL`
 - Login, cadastro, agendamento e consultas validados.
 - Persistencia comprovada diretamente no PostgreSQL.
 - Imagens publicadas no Artifact Registry em us-central1.
-- Tag inicial para deploy: d2f8cff0977a.
-- Versao final integrada com resiliencia ainda pendente.
+- Tag inicial: d2f8cff0977a (antes da resiliencia).
+- Tag final, com resiliencia, publicada e implantada no Cloud Run: e779b0d8a9d2.
 
 | Componente | Tamanho do conteudo |
 |---|---:|
@@ -57,5 +57,5 @@ Todos os contêineres escutam `PORT` (padrão 8080). O frontend recebe `API_URL`
 | API Gateway | 136,36 MB |
 | Frontend | 28,83 MB |
 
-A configuracao e implantacao dos servicos no Cloud Run
-sao responsabilidades da Frente 2.
+A configuracao e implantacao dos servicos no Cloud Run (Frente 2) estao concluidas:
+URLs, variaveis e conexao com o Cloud SQL na secao "Implantação no Google Cloud (Cloud Run)" do README.

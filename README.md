@@ -1,8 +1,8 @@
-# Clínica Sorriso Pleno — Agendamento com microsserviços gRPC (Trabalho 2)
+# Clínica Sorriso Pleno — Agendamento com microsserviços gRPC no Cloud Run
 
 Sistema de agendamento de consultas de uma clínica odontológica, construído para a disciplina de Sistemas Distribuídos.
 
-**Fluxo geral:** Frontend (HTML/CSS/JS) → **API Gateway** (REST/JSON + JWT) → **2 microsserviços gRPC** (paciente e agenda) → **PostgreSQL**.
+**Fluxo geral:** Frontend (HTML/CSS/JS) → **API Gateway** (REST/JSON + JWT) → **2 microsserviços gRPC** (paciente e agenda) → **PostgreSQL**. Todos os componentes rodam em **serviços gerenciados do Google Cloud** (Cloud Run e Cloud SQL), empacotados em contêineres publicados no Artifact Registry. Nenhum serviço roda em VM.
 
 ![Arquitetura](docs/arquitetura.svg)
 
@@ -15,8 +15,8 @@ Sistema de agendamento de consultas de uma clínica odontológica, construído p
 5. [Banco de dados](#banco-de-dados)
 6. [Requisitos e build](#requisitos-e-build)
 7. [Execução local](#execução-local)
-8. [Implantação no Google Cloud](#implantação-no-google-cloud)
-9. [Roteiro de demonstração (10 min)](#roteiro-de-demonstração-10-min)
+8. [Implantação no Google Cloud (Cloud Run)](#implantação-no-google-cloud-cloud-run)
+9. [Roteiro de demonstração (15 min)](#roteiro-de-demonstração-15-min)
 10. [Estrutura do repositório](#estrutura-do-repositório)
 
 ---
@@ -25,40 +25,44 @@ Sistema de agendamento de consultas de uma clínica odontológica, construído p
 
 ```mermaid
 flowchart LR
-    B["Navegador<br/>(Frontend HTML/CSS/JS)"]
-    subgraph VM["Google Cloud - VM Compute Engine"]
-        G["API Gateway<br/>Spring Boot :8080<br/>JWT, validação, JSON <-> Protobuf"]
-        A["agenda-service<br/>gRPC :9090"]
-        P["paciente-service<br/>gRPC :9091"]
+    B["Navegador"]
+    subgraph GCP["Google Cloud - serviços gerenciados (us-central1)"]
+        F["frontend<br/>Cloud Run (nginx)"]
+        G["api-gateway<br/>Cloud Run (Spring Boot)<br/>JWT, CORS, validação, JSON <-> Protobuf"]
+        A["agenda-service<br/>Cloud Run (gRPC, HTTP/2)"]
+        P["paciente-service<br/>Cloud Run (gRPC, HTTP/2)"]
+        subgraph SQL["Cloud SQL - PostgreSQL 18 (clinica_t2)"]
+            TC[("consultas")]
+            TP[("pacientes")]
+        end
     end
-    subgraph SQL["Cloud SQL - PostgreSQL (clinica_t2)"]
-        TC[("consultas")]
-        TP[("pacientes")]
-    end
-    B -- "HTTP REST/JSON + JWT" --> G
-    G -- "gRPC/Protobuf" --> A
-    G -- "gRPC/Protobuf" --> P
-    A -- "gRPC: BuscarPaciente" --> P
-    A -- "JPA/JDBC" --> TC
-    P -- "JPA/JDBC" --> TP
+    B -- "HTTPS (páginas)" --> F
+    B -- "HTTPS REST/JSON + JWT" --> G
+    G -- "gRPC + TLS :443" --> A
+    G -- "gRPC + TLS :443" --> P
+    A -- "gRPC + TLS: BuscarPaciente" --> P
+    A -- "JPA + Cloud SQL Connector" --> TC
+    P -- "JPA + Cloud SQL Connector" --> TP
 ```
 
 ### Componentes
 
-| Componente | Porta | Responsabilidade |
+| Componente | Onde roda | Responsabilidade |
 |---|---|---|
-| `frontend/` | servido pelo Gateway | HTML/CSS/JS puros; fala **somente** com o Gateway (`/api/v1`) |
-| `api-gateway` | HTTP **8080** (única porta pública) | Serve o frontend, autentica (JWT), valida JSON, traduz JSON ↔ Protobuf, chama os serviços gRPC e converte status gRPC em HTTP |
-| `agenda-service` | gRPC **9090** (interna) | Grade de horários, agendamento e listagem de consultas (tabela `consultas`). Chama `PacienteService.BuscarPaciente` ao agendar |
-| `paciente-service` | gRPC **9091** (interna) | Cadastro e consulta de pacientes (tabela `pacientes`) |
+| `frontend/` | Cloud Run (nginx) | HTML/CSS/JS puros; fala **somente** com o Gateway. O endereço do Gateway vem da variável `API_URL`, gravada em `config.js` quando o contêiner inicia |
+| `api-gateway` | Cloud Run (HTTP) | Autentica (JWT), libera CORS para o frontend, valida JSON, traduz JSON ↔ Protobuf, chama os serviços gRPC com retry e circuit breaker e converte status gRPC em HTTP |
+| `agenda-service` | Cloud Run (gRPC, HTTP/2) | Grade de horários, agendamento e listagem de consultas (tabela `consultas`). Chama `PacienteService.BuscarPaciente` ao agendar |
+| `paciente-service` | Cloud Run (gRPC, HTTP/2) | Cadastro e consulta de pacientes (tabela `pacientes`) |
 | `contratos-grpc` | — | `agenda.proto` e `paciente.proto` (classes Java geradas, compartilhadas) |
-| PostgreSQL | 5432 | Banco `clinica_t2` (Cloud SQL em produção) |
+| PostgreSQL | Cloud SQL | Banco `clinica_t2` na instância `banco-sd-2026` |
+
+Localmente, os serviços Java usam as portas 8080 (gateway), 9090 (agenda) e 9091 (paciente). No Cloud Run, cada contêiner escuta a porta definida pela plataforma na variável `PORT` (8080).
 
 ### Por que REST na borda e gRPC por dentro?
 
 - **REST/JSON na borda:** é o que o navegador entende nativamente (`fetch`), é fácil de testar com `curl` e é o padrão para clientes externos.
-- **gRPC/Protobuf por dentro:** contrato fortemente tipado (`.proto`), serialização binária compacta, *deadlines* por chamada e status de erro padronizados. Entre serviços internos, esses ganhos compensam, e as portas gRPC nunca são expostas à internet.
-- O **Gateway** é o único ponto de contato: concentra autenticação, validação e tradução de formatos, de modo que o frontend nunca fala diretamente com gRPC.
+- **gRPC/Protobuf por dentro:** contrato fortemente tipado (`.proto`), serialização binária compacta, *deadlines* por chamada e status de erro padronizados.
+- O **Gateway** é o único ponto de contato do frontend: concentra autenticação, validação e tradução de formatos. Os microsserviços só falam gRPC sobre HTTP/2, protocolo que o navegador não consegue usar diretamente.
 
 ### Fluxo de agendamento
 
@@ -107,7 +111,7 @@ Todas as chamadas gRPC têm *deadline* (Gateway: 5s; agenda → paciente: 1s por
 
 ## API REST
 
-Prefixo `/api/v1`. Todas as rotas exigem `Authorization: Bearer <token>`, exceto `POST /auth/login` e os arquivos estáticos do frontend. Corpo de erro sempre `{"message": "texto em português"}`.
+Prefixo `/api/v1`. Todas as rotas exigem `Authorization: Bearer <token>`, exceto `POST /auth/login`. Corpo de erro sempre `{"message": "texto em português"}`.
 
 | Método e rota | Corpo / parâmetros | Sucesso | Erros |
 |---|---|---|---|
@@ -173,9 +177,9 @@ Mensagem do 503: "Serviço de pacientes (ou de agenda) temporariamente indispon�
 
 ## Banco de dados
 
-- Um único PostgreSQL, database **`clinica_t2`**, com duas tabelas: `pacientes` e `consultas`.
+- Um único PostgreSQL (Cloud SQL, instância `banco-sd-2026`), database **`clinica_t2`**, com duas tabelas: `pacientes` e `consultas`.
 - Cada serviço acessa **apenas a sua tabela** (`paciente-service` → `pacientes`, `agenda-service` → `consultas`). Não há chave estrangeira entre elas: a ligação é feita via gRPC (`BuscarPaciente`), e a consulta guarda uma cópia de `paciente_nome`.
-- As tabelas são criadas automaticamente pelo JPA/Hibernate (`spring.jpa.hibernate.ddl-auto=update`).
+- Scripts de criação das tabelas: `paciente-service/src/main/resources/db/migration/V1__criar_tabela_pacientes.sql` e `agenda-service/src/main/resources/db/migration/V1__criar_tabela_consultas.sql`. Em execução, o JPA/Hibernate mantém o esquema (`spring.jpa.hibernate.ddl-auto=update`), compatível com esses scripts.
 - Restrição única `(data, horario)` em `consultas`: impede dois agendamentos no mesmo horário, mesmo em chamadas concorrentes. O CPF também é único em `pacientes`.
 
 ## Requisitos e build
@@ -202,11 +206,15 @@ Gera os jars:
 | `DB_URL` | paciente, agenda | `jdbc:postgresql://localhost:5432/clinica_t2` |
 | `DB_USER` | paciente, agenda | `postgres` |
 | `DB_PASSWORD` | paciente, agenda | vazio |
+| `PORT` | todos | definida pelo Cloud Run (8080); tem prioridade sobre `GRPC_PORT`/`SERVER_PORT` |
 | `GRPC_PORT` | paciente (9091), agenda (9090) | 9091 / 9090 |
 | `PACIENTE_GRPC_TARGET` | agenda, gateway | `static://localhost:9091` |
 | `AGENDA_GRPC_TARGET` | gateway | `static://localhost:9090` |
+| `PACIENTE_GRPC_TLS` / `AGENDA_GRPC_TLS` | agenda, gateway | `false` (no Cloud Run: `true`) |
 | `GRPC_DEADLINE` | gateway | `5s` |
 | `SERVER_PORT` | gateway | `8080` |
+| `CORS_ALLOWED_ORIGINS` | gateway | `http://localhost:5500,http://127.0.0.1:5500` |
+| `API_URL` | frontend (contêiner) | `http://localhost:8080` |
 | `APP_USERNAME` / `APP_PASSWORD` | gateway | `admin` / `admin` |
 | `JWT_SECRET` | gateway | segredo didático (32+ bytes) |
 | `JWT_EXPIRATION_SECONDS` | gateway | `3600` |
@@ -238,189 +246,108 @@ java -jar agenda-service/target/agenda-service-2.0.0-SNAPSHOT.jar
 java -jar api-gateway/target/api-gateway-2.0.0-SNAPSHOT.jar
 ```
 
-Acesse <http://localhost:8080> (login padrão `admin` / `admin`).
+O frontend é servido à parte: sirva a pasta `frontend/` em `http://localhost:5500` (por exemplo, com a extensão Live Server do VS Code) e faça login com `admin` / `admin`. O `frontend/config.js` já aponta para o Gateway em `http://localhost:8080`.
+
+### Com Docker Compose
+
+`docker compose up -d --build` sobe os quatro contêineres e um PostgreSQL local. Frontend em <http://localhost:5500>. Detalhes em [`FRENTE1-DOCKER.md`](FRENTE1-DOCKER.md).
 
 ---
 
-## Implantação no Google Cloud
+## Implantação no Google Cloud (Cloud Run)
 
-Topologia: **uma VM Compute Engine** (Linux, ex.: Debian/Ubuntu) executa o Gateway e os dois microsserviços; o **PostgreSQL fica no Cloud SQL**.
+Toda a aplicação roda em **serviços gerenciados** no projeto `sistemas-distribuidos-ufg`, região `us-central1`. A VM do Compute Engine usada nas etapas anteriores foi **excluída**.
 
-### 1. Criar o database no Cloud SQL
+| Componente | Serviço gerenciado | URL pública (HTTPS) |
+|---|---|---|
+| Frontend | Cloud Run `frontend` | <https://frontend-967284003807.us-central1.run.app> |
+| API Gateway | Cloud Run `api-gateway` | <https://api-gateway-967284003807.us-central1.run.app> |
+| Serviço de Agenda | Cloud Run `agenda-service` | <https://agenda-service-967284003807.us-central1.run.app> |
+| Serviço de Pacientes | Cloud Run `paciente-service` | <https://paciente-service-967284003807.us-central1.run.app> |
+| Banco de dados | Cloud SQL `banco-sd-2026` (PostgreSQL 18) | sem URL pública; acesso pelo Cloud SQL Connector |
+| Imagens | Artifact Registry `us-central1-docker.pkg.dev/sistemas-distribuidos-ufg/clinica` | tag implantada: `e779b0d8a9d2` |
+| Logs | Cloud Logging | console do GCP |
 
-A instância já existe. No console: **SQL → sua instância → Bancos de dados → Criar banco de dados** → nome `clinica_t2`. Anote também o **endereço IP público** da instância (aba Visão geral) e o usuário/senha (aba Usuários).
+### 1. Imagens (Artifact Registry)
 
-### 2. VM e IP externo
+Cada componente tem um `Dockerfile` multi-stage próprio (build com Maven/JDK, execução só com JRE; frontend com nginx). O script `scripts/build-images.ps1` gera as quatro imagens `linux/amd64`, usa o commit como tag e, com `-Push`, publica no repositório `clinica`. Passo a passo em [`FRENTE1-DOCKER.md`](FRENTE1-DOCKER.md).
 
-Use a VM que já existe (ou crie uma Debian/Ubuntu em Compute Engine → Instâncias de VM; e2-small ou maior serve). Anote o **IP externo** da VM. A regra de firewall necessária está no passo 7.
+### 2. Banco de dados (Cloud SQL)
 
-### 3. Autorizar a VM no Cloud SQL
+- Instância `banco-sd-2026`, database `clinica_t2`, usuário `postgres`.
+- Os serviços **não** dependem de IP liberado: usam o **Cloud SQL Java Connector** (dependência `postgres-socket-factory`) e a opção **Conexões do Cloud SQL** do Cloud Run, autenticando-se pela conta de serviço do Cloud Run, que tem o papel **Cliente do Cloud SQL**. Nenhum IP do Cloud Run precisa estar nas redes autorizadas da instância (e os IPs da antiga VM foram removidos).
+- `DB_URL` usado no Cloud Run:
 
-Cloud SQL → instância → **Conexões → Rede → Redes autorizadas → Adicionar rede**: informe `IP_EXTERNO_DA_VM/32` e salve. Sem isso, a conexão com o banco é recusada.
-
-### 4. Preparar a VM
-
-Conecte por SSH (botão **SSH** no console) e execute:
-
-```bash
-sudo apt update
-sudo apt install -y openjdk-21-jdk git postgresql-client
-java -version   # deve mostrar 21
-
-git clone https://github.com/dan-jesus/clinica-agendamento-grpc.git clinica && cd clinica
-./mvnw clean package -DskipTests
+```
+jdbc:postgresql:///clinica_t2?cloudSqlInstance=sistemas-distribuidos-ufg:us-central1:banco-sd-2026&socketFactory=com.google.cloud.sql.postgres.SocketFactory&unixSocketPath=/cloudsql/sistemas-distribuidos-ufg:us-central1:banco-sd-2026/.s.PGSQL.5432
 ```
 
-> Se `openjdk-21-jdk` não existir no repositório da distribuição, use Ubuntu 24.04 / Debian 13, ou instale o Temurin 21.
+### 3. Serviços no Cloud Run
 
-### 5. Configurar as variáveis (fora do repositório)
+Configuração comum: imagem do Artifact Registry, região `us-central1`, entrada **Todos** (acesso público), porta do contêiner `8080`, escalonamento automático.
 
-Nunca coloque senha no código nem no Git. Crie um arquivo na home, fora do repo:
+| Serviço | HTTP/2 de ponta a ponta | Conexão Cloud SQL | Instâncias (mín./máx.) | Memória |
+|---|---|---|---|---|
+| `paciente-service` | **sim** (gRPC) | `banco-sd-2026` | 1 / 2 | 1 GiB |
+| `agenda-service` | **sim** (gRPC) | `banco-sd-2026` | 1 / 2 | 1 GiB |
+| `api-gateway` | não (HTTP/1.1) | — | 1 / 2 | 1 GiB |
+| `frontend` | não | — | 0 / 2 | 512 MiB |
 
-```bash
-cat > ~/clinica.env <<'EOF'
-DB_URL=jdbc:postgresql://IP_PUBLICO_CLOUD_SQL:5432/clinica_t2?sslmode=require
-DB_USER=postgres
-DB_PASSWORD=SENHA_DO_BANCO
-APP_PASSWORD=senha_forte_do_app
-JWT_SECRET=troque-por-um-segredo-aleatorio-com-mais-de-32-bytes
-EOF
-chmod 600 ~/clinica.env
+O mínimo de 1 instância nos serviços Java evita a partida a frio (vários segundos), que estouraria o prazo de 1 s da chamada agenda → paciente.
+
+### 4. Variáveis de ambiente (definidas no painel do Cloud Run)
+
+| Serviço | Variável | Valor |
+|---|---|---|
+| paciente, agenda | `DB_URL` | o valor acima |
+| paciente, agenda | `DB_USER` / `DB_PASSWORD` | usuário e senha do banco (só no painel) |
+| agenda | `PACIENTE_GRPC_TARGET` | `static://paciente-service-967284003807.us-central1.run.app:443` |
+| agenda | `PACIENTE_GRPC_TLS` | `true` |
+| gateway | `PACIENTE_GRPC_TARGET` | `static://paciente-service-967284003807.us-central1.run.app:443` |
+| gateway | `AGENDA_GRPC_TARGET` | `static://agenda-service-967284003807.us-central1.run.app:443` |
+| gateway | `PACIENTE_GRPC_TLS` / `AGENDA_GRPC_TLS` | `true` |
+| gateway | `CORS_ALLOWED_ORIGINS` | `https://frontend-967284003807.us-central1.run.app` |
+| gateway | `JWT_SECRET` / `APP_PASSWORD` | segredo e senha de login (só no painel) |
+| frontend | `API_URL` | `https://api-gateway-967284003807.us-central1.run.app` |
+| paciente, agenda | `FALHA_TAXA` | `0` (aumentar só na demonstração de falhas) |
+
+Senhas e segredos **não** ficam no repositório nem nas imagens.
+
+### 5. Logs (Cloud Logging)
+
+Tudo o que os contêineres escrevem na saída padrão vai para o Cloud Logging. No console: **Cloud Run → serviço → Observabilidade / Registros**, ou no **Explorador de registros** com o filtro:
+
+```
+resource.type="cloud_run_revision"
+"RESILIENCIA"
 ```
 
-Carregue no shell antes de subir os processos:
+### Problemas encontrados e soluções
 
-```bash
-set -a; source ~/clinica.env; set +a
-```
-
-Em produção, **troque `JWT_SECRET` e `APP_PASSWORD`** (os padrões são didáticos e públicos).
-
-### 6. Subir os três serviços
-
-Ainda em `~/clinica` e com as variáveis carregadas:
-
-```bash
-mkdir -p ~/logs
-nohup java -jar paciente-service/target/paciente-service-2.0.0-SNAPSHOT.jar > ~/logs/paciente.log 2>&1 &
-nohup java -jar agenda-service/target/agenda-service-2.0.0-SNAPSHOT.jar     > ~/logs/agenda.log 2>&1 &
-sleep 15
-nohup java -jar api-gateway/target/api-gateway-2.0.0-SNAPSHOT.jar           > ~/logs/gateway.log 2>&1 &
-```
-
-Na primeira execução o Hibernate cria as tabelas `pacientes` e `consultas` automaticamente.
-
-### 7. Firewall da VPC: somente a porta 8080
-
-VPC network → **Firewall → Criar regra**:
-
-- Direção: entrada; ação: permitir
-- Destinos: tag de rede da VM (adicione a tag, ex. `clinica`, à VM) ou todas as instâncias
-- Origem: `0.0.0.0/0` (ou o IP do seu notebook, mais seguro)
-- Protocolos e portas: **tcp:8080**
-
-**Não crie regra para as portas 9090 e 9091.** Os serviços gRPC se comunicam por `localhost` dentro da VM e ficam inacessíveis de fora. Isso garante, por construção de rede, que o frontend nunca fala diretamente com gRPC: o único caminho de entrada é o Gateway.
-
-### 8. Acessar
-
-No navegador do notebook: `http://IP_EXTERNO_DA_VM:8080`
-
-### Operação
-
-```bash
-# Ver logs (acompanhar em tempo real)
-tail -f ~/logs/gateway.log
-tail -f ~/logs/agenda.log
-tail -f ~/logs/paciente.log
-
-# Ver processos
-pgrep -af "clinica|-SNAPSHOT.jar"
-
-# Parar tudo
-pkill -f paciente-service
-pkill -f agenda-service
-pkill -f api-gateway
-
-# Reiniciar: recarregue o env e repita o passo 6
-set -a; source ~/clinica.env; set +a
-```
-
-### Se falhar a conexão com o banco
-
-O Spring mostra o erro de conexão no log do serviço (`~/logs/paciente.log` ou `~/logs/agenda.log`, algo como `Connection ... refused/timed out` ou `password authentication failed`). Verifique:
-
-1. O IP externo da VM está em **Redes autorizadas** do Cloud SQL (com `/32`)? Se a VM foi recriada, o IP pode ter mudado.
-2. `DB_URL` usa o **IP público do Cloud SQL** e o database `clinica_t2` existe?
-3. Usuário e senha corretos? Teste direto da VM:
-
-```bash
-set -a; source ~/clinica.env; set +a
-PGPASSWORD="$DB_PASSWORD" psql -h IP_PUBLICO_CLOUD_SQL -U "$DB_USER" -d clinica_t2 -c "SELECT 1;"
-```
-
-4. Confirme que `set -a; source ~/clinica.env; set +a` foi executado **no mesmo shell** que iniciou os jars.
+| Sintoma | Causa | Solução |
+|---|---|---|
+| Contêiner não abre a porta 8080; log com `password authentication failed` | `DB_PASSWORD` diferente da senha do usuário `postgres` | corrigir o valor no painel (sem aspas nem espaços) |
+| Login falha com "Não foi possível conectar ao servidor" | `CORS_ALLOWED_ORIGINS` cadastrado no frontend, e não no gateway | variável no `api-gateway` |
+| Agendamento responde 503 "Serviço de pacientes temporariamente indisponível" | agenda sem `PACIENTE_GRPC_TARGET`, usando o padrão `localhost:9091` | endereço do paciente no Cloud Run, porta 443 e TLS |
+| Serviço gRPC não responde | HTTP/2 de ponta a ponta desligado | ligar nos serviços gRPC (e deixar desligado no gateway) |
 
 ---
 
-## Roteiro de demonstração (10 min)
-
-Substitua `IP` pelo IP externo da VM. No terminal do notebook ou na própria VM.
+## Roteiro de demonstração (15 min)
 
 | Tempo | O que mostrar | Resultado esperado |
 |---|---|---|
-| 0:00 – 1:30 | Slide/imagem da arquitetura (`docs/arquitetura.svg`) e console do Google Cloud: VM, Cloud SQL, regra de firewall só com tcp:8080 | Explicar REST na borda, gRPC interno, portas 9090/9091 fechadas |
-| 1:30 – 2:30 | Abrir `http://IP:8080` e fazer **login** | Entra no sistema (JWT guardado no navegador) |
-| 2:30 – 4:00 | **Cadastrar paciente** com dados válidos | **201 Created**, paciente listado |
-| 4:00 – 5:30 | **Agendar consulta** para esse paciente (data futura, dia útil) | **201 Created** e exibição do **protocolo** `AGD-XXXXXXXX` |
-| 5:30 – 6:15 | Repetir o agendamento no **mesmo dia e horário** | **409** "horário já ocupado" |
-| 6:15 – 7:15 | **400**: enviar formulário inválido (CPF com menos de 11 dígitos) ou usar o curl abaixo | **400** com mensagem em português |
-| 7:15 – 8:00 | **401**: `curl` sem token | **401** barrado no filtro, antes do controller |
-| 8:00 – 9:30 | **Persistência**: consultar o banco (Cloud SQL Studio ou psql) | Linhas em `pacientes` e `consultas` |
-| 9:30 – 10:00 | Mostrar os logs do Gateway/serviços e encerrar | Requisições logadas (método, rota, status) |
+| 0:00 – 2:00 | Contexto e diagrama `docs/arquitetura.svg` | Frontend → Gateway → gRPC → Cloud SQL, tudo gerenciado |
+| 2:00 – 3:30 | Console GCP: **Cloud Run** com os 4 serviços, **Artifact Registry** com as imagens, **Compute Engine sem VMs** | Migração concluída |
+| 3:30 – 4:30 | Painel de um serviço: variáveis de ambiente, conexão Cloud SQL, HTTP/2 | Configuração pelo painel |
+| 4:30 – 5:30 | Abrir a URL do frontend e fazer **login** | Entra (JWT) |
+| 5:30 – 7:00 | **Cadastrar paciente** | **201**; formulário inválido dá **400** |
+| 7:00 – 8:30 | **Agendar** e repetir o mesmo horário | **201** com protocolo; depois **409** |
+| 8:30 – 9:30 | **Cloud SQL Studio**: `SELECT * FROM pacientes;` e `SELECT * FROM consultas;` | Dados persistidos |
+| 9:30 – 13:00 | **Falha**: `FALHA_TAXA` alto no `paciente-service`, agendar e mostrar os logs `[RESILIENCIA]` (retry, circuito ABERTO); voltar a `0` | Retry e circuit breaker no Cloud Logging |
+| 13:00 – 15:00 | Conclusão e perguntas | — |
 
-### Comandos prontos
-
-```bash
-IP=IP_EXTERNO_DA_VM
-
-# Login: pega o token (usuário/senha configurados em APP_USERNAME/APP_PASSWORD)
-TOKEN=$(curl -s -X POST http://$IP:8080/api/v1/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"usuario":"admin","senha":"SUA_SENHA"}' | sed -E 's/.*"accessToken":"([^"]+)".*/\1/')
-echo $TOKEN
-
-# 401 - sem token
-curl -i http://$IP:8080/api/v1/pacientes
-
-# 200 - com token
-curl -i http://$IP:8080/api/v1/pacientes -H "Authorization: Bearer $TOKEN"
-
-# 400 - cadastro inválido (CPF curto, nome vazio)
-curl -i -X POST http://$IP:8080/api/v1/pacientes \
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"nome":"","cpf":"123","telefone":"62999998888"}'
-
-# 201 - cadastro válido
-curl -i -X POST http://$IP:8080/api/v1/pacientes \
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"nome":"Ana Souza","cpf":"12345678901","telefone":"62999998888","email":"ana@email.com"}'
-
-# 201 e depois 409 (repetir o mesmo comando) - agendamento (ajuste a data para um dia útil futuro)
-curl -i -X POST http://$IP:8080/api/v1/consultas \
-  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"pacienteId":1,"procedimento":"LIMPEZA","data":"2026-12-10","horario":"10:00"}'
-```
-
-### Persistência no banco
-
-No console: **SQL → instância → Cloud SQL Studio** (autentique com usuário e senha, database `clinica_t2`), ou via `psql` na VM:
-
-```sql
-SELECT * FROM pacientes;
-SELECT * FROM consultas;
-```
-
-Comprove que os registros criados na demonstração (inclusive o protocolo) estão gravados.
+Antes de apresentar: iniciar a instância do Cloud SQL com antecedência e fazer um teste completo.
 
 ---
 
@@ -430,16 +357,15 @@ Comprove que os registros criados na demonstração (inclusive o protocolo) est�
 .
 ├── pom.xml                  # POM pai (módulos, versões)
 ├── mvnw / mvnw.cmd          # Maven Wrapper
+├── compose.yaml             # execução local com Docker Compose
+├── FRENTE1-DOCKER.md        # build e publicação das imagens
+├── scripts/build-images.ps1 # gera e publica as 4 imagens no Artifact Registry
 ├── contratos-grpc/          # agenda.proto e paciente.proto
-│   └── src/main/proto/
-├── paciente-service/        # gRPC :9091, JPA (tabela pacientes)
-│   └── src/main/java/clinica/paciente/
-├── agenda-service/          # gRPC :9090, JPA (tabela consultas), cliente do paciente-service
-│   └── src/main/java/clinica/agenda/
-├── api-gateway/             # REST :8080, JWT, validação, mapeamento gRPC -> HTTP
-│   └── src/main/java/clinica/gateway/{config,controller,dto,error,mapper}
-├── frontend/                # index.html, app.js, styles.css (servidos pelo Gateway)
+├── paciente-service/        # gRPC, JPA (tabela pacientes), Dockerfile, script SQL
+├── agenda-service/          # gRPC, JPA (tabela consultas), cliente resiliente do paciente-service, Dockerfile, script SQL
+├── api-gateway/             # REST, JWT, CORS, retry/circuit breaker, mapeamento gRPC -> HTTP, Dockerfile
+├── frontend/                # index.html, app.js, styles.css, config.js, Dockerfile (nginx)
 └── docs/
     ├── especificacao.md     # especificação técnica
-    └── arquitetura.svg      # diagrama de arquitetura
+    └── arquitetura.svg      # diagrama de arquitetura (serviços gerenciados no GCP)
 ```

@@ -1,5 +1,6 @@
 package clinica.gateway.config;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
@@ -31,10 +32,15 @@ public final class AppProperties {
     @ConfigurationProperties("app.grpc")
     public record Grpc(@NotNull Duration deadline) {}
 
-    /** Retry das chamadas gRPC (RETRY_TENTATIVAS, RETRY_ESPERA_INICIAL, RETRY_MULTIPLICADOR). */
+    /** Retry e circuit breaker das chamadas gRPC (RETRY_* e CIRCUITO_*). */
     @Validated
     @ConfigurationProperties("app.resiliencia")
-    public record Resiliencia(@Positive int tentativas, @NotNull Duration esperaInicial, @Positive double multiplicador) {}
+    public record Resiliencia(@Positive int tentativas, @NotNull Duration esperaInicial, @Positive double multiplicador,
+                              @NotNull @Valid Circuito circuito) {
+
+        public record Circuito(@Positive int janela, @Positive int minimoChamadas, @Positive float taxaFalha,
+                               @NotNull Duration tempoAberto, @Positive int chamadasMeioAberto) {}
+    }
 
     /** Endereços do frontend que podem chamar a API pelo navegador (CORS_ALLOWED_ORIGINS). */
     @Validated

@@ -1,6 +1,7 @@
 package clinica.gateway.error;
 
 import clinica.gateway.dto.ErrorResponse;
+import clinica.gateway.resiliencia.ServicoIndisponivelException;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import org.slf4j.Logger;
@@ -24,6 +25,13 @@ import java.util.stream.Collectors;
 public class ApiExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    /** Retries esgotados ou circuito aberto: falha rápida com 503. */
+    @ExceptionHandler(ServicoIndisponivelException.class)
+    ResponseEntity<ErrorResponse> indisponivel(ServicoIndisponivelException e) {
+        log.warn("[RESILIENCIA] HTTP 503: {}", e.getMessage());
+        return erro(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
+    }
 
     /** Tabela da especificação: status gRPC -> status HTTP. */
     @ExceptionHandler(StatusRuntimeException.class)

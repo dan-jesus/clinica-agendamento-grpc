@@ -10,6 +10,7 @@ import clinica.grpc.agenda.Procedimento;
 import clinica.grpc.paciente.BuscarPacienteRequest;
 import clinica.grpc.paciente.Paciente;
 import clinica.grpc.paciente.PacienteServiceGrpc;
+import io.grpc.Metadata;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
@@ -36,13 +37,23 @@ public class AgendaServiceImpl extends AgendaServiceGrpc.AgendaServiceImplBase {
     // Grade fixa de horários (segunda a sábado).
     private static final List<String> GRADE = List.of("09:00", "10:00", "11:00", "14:00", "15:00", "16:00", "17:00");
 
+    // Marca erros causados pelo paciente-service, para o gateway não repeti-los nem culpar a agenda.
+    static final Metadata.Key<String> FALHA_DEPENDENCIA =
+            Metadata.Key.of("falha-dependencia", Metadata.ASCII_STRING_MARSHALLER);
+
     private final ConsultaRepository repository;
     private final PacienteServiceGrpc.PacienteServiceBlockingStub pacientes;
+    private final ClienteResiliente resiliente;
+    private final ResilienciaProperties props;
 
     public AgendaServiceImpl(ConsultaRepository repository,
-                             PacienteServiceGrpc.PacienteServiceBlockingStub pacientes) {
+                             PacienteServiceGrpc.PacienteServiceBlockingStub pacientes,
+                             ClienteResiliente resiliente,
+                             ResilienciaProperties props) {
         this.repository = repository;
         this.pacientes = pacientes;
+        this.resiliente = resiliente;
+        this.props = props;
     }
 
     @Override
@@ -112,21 +123,22 @@ public class AgendaServiceImpl extends AgendaServiceGrpc.AgendaServiceImplBase {
         });
     }
 
-    // Chama PacienteService.BuscarPaciente com deadline de 2s e traduz os erros.
+    // Chama PacienteService.BuscarPaciente com retry (deadline novo a cada tentativa) e traduz os erros.
     private Paciente buscarPaciente(long id) {
+        BuscarPacienteRequest req = BuscarPacienteRequest.newBuilder().setId(id).build();
         try {
-            return pacientes.withDeadlineAfter(2, TimeUnit.SECONDS)
-                    .buscarPaciente(BuscarPacienteRequest.newBuilder().setId(id).build());
+            return resiliente.leitura("pacientes", "BuscarPaciente", () -> pacientes
+                    .withDeadlineAfter(props.deadlinePacientes().toMillis(), TimeUnit.MILLISECONDS)
+                    .buscarPaciente(req));
         } catch (StatusRuntimeException e) {
             log.warn("BuscarPaciente id={} falhou: {}", id, e.getStatus());
             throw switch (e.getStatus().getCode()) {
                 case NOT_FOUND -> Status.NOT_FOUND
                         .withDescription("Paciente " + id + " não encontrado.").asRuntimeException();
-                case UNAVAILABLE -> Status.UNAVAILABLE
-                        .withDescription("Serviço de pacientes indisponível. Tente novamente mais tarde.")
-                        .asRuntimeException();
-                case DEADLINE_EXCEEDED -> Status.DEADLINE_EXCEEDED
-                        .withDescription("O serviço de pacientes não respondeu a tempo.").asRuntimeException();
+                case UNAVAILABLE -> falhaDePacientes(Status.UNAVAILABLE
+                        .withDescription("Serviço de pacientes temporariamente indisponível. Tente novamente em instantes."));
+                case DEADLINE_EXCEEDED -> falhaDePacientes(Status.DEADLINE_EXCEEDED
+                        .withDescription("O serviço de pacientes não respondeu a tempo."));
                 default -> Status.INTERNAL
                         .withDescription("Falha ao consultar o serviço de pacientes.").asRuntimeException();
             };
@@ -166,6 +178,12 @@ public class AgendaServiceImpl extends AgendaServiceGrpc.AgendaServiceImplBase {
 
     private static String gerarProtocolo() {
         return "AGD-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase();
+    }
+
+    private static StatusRuntimeException falhaDePacientes(Status status) {
+        Metadata trailers = new Metadata();
+        trailers.put(FALHA_DEPENDENCIA, "pacientes");
+        return status.asRuntimeException(trailers);
     }
 
     private static StatusRuntimeException invalido(String mensagem) {

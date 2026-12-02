@@ -5,7 +5,9 @@ import clinica.gateway.dto.ConsultaRequest;
 import clinica.gateway.dto.ConsultaResponse;
 import clinica.gateway.dto.DisponibilidadeResponse;
 import clinica.gateway.mapper.ConsultaMapper;
+import clinica.gateway.resiliencia.ClienteResiliente;
 import clinica.grpc.agenda.AgendaServiceGrpc.AgendaServiceBlockingStub;
+import clinica.grpc.agenda.AgendarConsultaRequest;
 import clinica.grpc.agenda.ConsultarDisponibilidadeRequest;
 import clinica.grpc.agenda.ListarConsultasRequest;
 import jakarta.validation.Valid;
@@ -29,12 +31,16 @@ import java.util.concurrent.TimeUnit;
 @RequestMapping("/api/v1")
 public class AgendaController {
 
+    private static final String DESTINO = "agenda";
+
     private final AgendaServiceBlockingStub stub;
     private final AppProperties.Grpc grpc;
+    private final ClienteResiliente resiliente;
 
-    public AgendaController(AgendaServiceBlockingStub stub, AppProperties.Grpc grpc) {
+    public AgendaController(AgendaServiceBlockingStub stub, AppProperties.Grpc grpc, ClienteResiliente resiliente) {
         this.stub = stub;
         this.grpc = grpc;
+        this.resiliente = resiliente;
     }
 
     private AgendaServiceBlockingStub comDeadline() {
@@ -44,8 +50,9 @@ public class AgendaController {
     @GetMapping("/agenda/disponibilidade")
     public DisponibilidadeResponse disponibilidade(@RequestParam String data) {
         validarData(data);
-        return ConsultaMapper.toDto(comDeadline()
-                .consultarDisponibilidade(ConsultarDisponibilidadeRequest.newBuilder().setData(data).build()));
+        ConsultarDisponibilidadeRequest req = ConsultarDisponibilidadeRequest.newBuilder().setData(data).build();
+        return ConsultaMapper.toDto(resiliente.leitura(DESTINO, "ConsultarDisponibilidade",
+                () -> comDeadline().consultarDisponibilidade(req)));
     }
 
     @GetMapping("/consultas")
@@ -55,13 +62,16 @@ public class AgendaController {
             validarData(data);
             req.setData(data);
         }
-        return comDeadline().listarConsultas(req.build())
+        ListarConsultasRequest pedido = req.build();
+        return resiliente.leitura(DESTINO, "ListarConsultas", () -> comDeadline().listarConsultas(pedido))
                 .getConsultasList().stream().map(ConsultaMapper::toDto).toList();
     }
 
     @PostMapping("/consultas")
     public ResponseEntity<ConsultaResponse> agendar(@Valid @RequestBody ConsultaRequest req) {
-        ConsultaResponse criada = ConsultaMapper.toDto(comDeadline().agendarConsulta(ConsultaMapper.toProto(req)));
+        AgendarConsultaRequest pedido = ConsultaMapper.toProto(req);
+        ConsultaResponse criada = ConsultaMapper.toDto(resiliente.escrita(DESTINO, "AgendarConsulta",
+                () -> comDeadline().agendarConsulta(pedido)));
         // Não há rota GET /consultas/{id}; por isso 201 sem header Location.
         return ResponseEntity.status(HttpStatus.CREATED).body(criada);
     }

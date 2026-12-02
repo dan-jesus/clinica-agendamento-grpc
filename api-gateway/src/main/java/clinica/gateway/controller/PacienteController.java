@@ -4,7 +4,9 @@ import clinica.gateway.config.AppProperties;
 import clinica.gateway.dto.PacienteRequest;
 import clinica.gateway.dto.PacienteResponse;
 import clinica.gateway.mapper.PacienteMapper;
+import clinica.gateway.resiliencia.ClienteResiliente;
 import clinica.grpc.paciente.BuscarPacienteRequest;
+import clinica.grpc.paciente.CadastrarPacienteRequest;
 import clinica.grpc.paciente.ListarPacientesRequest;
 import clinica.grpc.paciente.PacienteServiceGrpc.PacienteServiceBlockingStub;
 import jakarta.validation.Valid;
@@ -26,12 +28,16 @@ import java.util.concurrent.TimeUnit;
 @RequestMapping("/api/v1/pacientes")
 public class PacienteController {
 
+    private static final String DESTINO = "pacientes";
+
     private final PacienteServiceBlockingStub stub;
     private final AppProperties.Grpc grpc;
+    private final ClienteResiliente resiliente;
 
-    public PacienteController(PacienteServiceBlockingStub stub, AppProperties.Grpc grpc) {
+    public PacienteController(PacienteServiceBlockingStub stub, AppProperties.Grpc grpc, ClienteResiliente resiliente) {
         this.stub = stub;
         this.grpc = grpc;
+        this.resiliente = resiliente;
     }
 
     /** Deadline novo a cada chamada (o deadline é absoluto, não pode ser reaproveitado). */
@@ -41,18 +47,22 @@ public class PacienteController {
 
     @GetMapping
     public List<PacienteResponse> listar() {
-        return comDeadline().listarPacientes(ListarPacientesRequest.getDefaultInstance())
+        return resiliente.leitura(DESTINO, "ListarPacientes",
+                        () -> comDeadline().listarPacientes(ListarPacientesRequest.getDefaultInstance()))
                 .getPacientesList().stream().map(PacienteMapper::toDto).toList();
     }
 
     @GetMapping("/{id}")
     public PacienteResponse buscar(@PathVariable long id) {
-        return PacienteMapper.toDto(comDeadline().buscarPaciente(BuscarPacienteRequest.newBuilder().setId(id).build()));
+        BuscarPacienteRequest req = BuscarPacienteRequest.newBuilder().setId(id).build();
+        return PacienteMapper.toDto(resiliente.leitura(DESTINO, "BuscarPaciente", () -> comDeadline().buscarPaciente(req)));
     }
 
     @PostMapping
     public ResponseEntity<PacienteResponse> cadastrar(@Valid @RequestBody PacienteRequest req) {
-        PacienteResponse criado = PacienteMapper.toDto(comDeadline().cadastrarPaciente(PacienteMapper.toProto(req)));
+        CadastrarPacienteRequest pedido = PacienteMapper.toProto(req);
+        PacienteResponse criado = PacienteMapper.toDto(resiliente.escrita(DESTINO, "CadastrarPaciente",
+                () -> comDeadline().cadastrarPaciente(pedido)));
         URI location = ServletUriComponentsBuilder.fromCurrentRequest().path("/{id}").buildAndExpand(criado.id()).toUri();
         return ResponseEntity.created(location).body(criado);
     }

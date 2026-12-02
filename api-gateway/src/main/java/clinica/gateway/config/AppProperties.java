@@ -31,6 +31,11 @@ public final class AppProperties {
     @ConfigurationProperties("app.grpc")
     public record Grpc(@NotNull Duration deadline) {}
 
+    /** Retry das chamadas gRPC (RETRY_TENTATIVAS, RETRY_ESPERA_INICIAL, RETRY_MULTIPLICADOR). */
+    @Validated
+    @ConfigurationProperties("app.resiliencia")
+    public record Resiliencia(@Positive int tentativas, @NotNull Duration esperaInicial, @Positive double multiplicador) {}
+
     /** Endereços do frontend que podem chamar a API pelo navegador (CORS_ALLOWED_ORIGINS). */
     @Validated
     @ConfigurationProperties("app.cors")

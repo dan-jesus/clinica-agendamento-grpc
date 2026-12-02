@@ -11,12 +11,13 @@ Sistema de agendamento de consultas de uma clínica odontológica, construído p
 1. [Arquitetura](#arquitetura)
 2. [Contratos gRPC](#contratos-grpc)
 3. [API REST](#api-rest)
-4. [Banco de dados](#banco-de-dados)
-5. [Requisitos e build](#requisitos-e-build)
-6. [Execução local](#execução-local)
-7. [Implantação no Google Cloud](#implantação-no-google-cloud)
-8. [Roteiro de demonstração (10 min)](#roteiro-de-demonstração-10-min)
-9. [Estrutura do repositório](#estrutura-do-repositório)
+4. [Tolerância a falhas](#tolerância-a-falhas)
+5. [Banco de dados](#banco-de-dados)
+6. [Requisitos e build](#requisitos-e-build)
+7. [Execução local](#execução-local)
+8. [Implantação no Google Cloud](#implantação-no-google-cloud)
+9. [Roteiro de demonstração (10 min)](#roteiro-de-demonstração-10-min)
+10. [Estrutura do repositório](#estrutura-do-repositório)
 
 ---
 
@@ -74,7 +75,7 @@ sequenceDiagram
     G->>G: Valida JWT (filtro) e JSON (Bean Validation)
     G->>A: gRPC AgendarConsulta
     A->>A: Valida data, horário e grade
-    A->>P: gRPC BuscarPaciente (deadline 2s)
+    A->>P: gRPC BuscarPaciente (deadline 1s, até 3 tentativas)
     P->>DB: SELECT em pacientes
     P-->>A: Paciente
     A->>DB: INSERT em consultas (unique data+horario)
@@ -102,7 +103,7 @@ sequenceDiagram
 | `AgendarConsulta` | `AgendarConsultaRequest` → `Consulta` | `INVALID_ARGUMENT`, `NOT_FOUND` (paciente), `ALREADY_EXISTS` (horário), `UNAVAILABLE`, `DEADLINE_EXCEEDED` |
 | `ListarConsultas` | `ListarConsultasRequest` → `ListarConsultasResponse` | — |
 
-Todas as chamadas gRPC têm *deadline* (Gateway: 5s; agenda → paciente: 2s).
+Todas as chamadas gRPC têm *deadline* (Gateway: 5s; agenda → paciente: 1s por tentativa). Ver [Tolerância a falhas](#tolerância-a-falhas).
 
 ## API REST
 
@@ -134,6 +135,39 @@ Feito no Gateway por um `@RestControllerAdvice`:
 | demais | 500 |
 
 **Quem gera o 401?** O filtro do Spring Security (resource server JWT), **antes** de a requisição chegar ao controller. Sem token, token inválido ou expirado → 401 sem nunca tocar nos microsserviços.
+
+---
+
+## Tolerância a falhas
+
+Implementada com **Resilience4j** (módulos `retry` e `circuitbreaker`, uso programático) nas três chamadas entre serviços: Gateway → agenda, Gateway → paciente e agenda → paciente. Classe `ClienteResiliente` no Gateway e no agenda-service.
+
+**Retry:** até 3 tentativas com backoff exponencial (espera de 500 ms e depois 1 s), só para falhas transitórias.
+
+| Chamada | Repete em |
+|---|---|
+| Leituras: `BuscarPaciente`, `ListarPacientes`, `ConsultarDisponibilidade`, `ListarConsultas` | `UNAVAILABLE`, `DEADLINE_EXCEEDED` |
+| Escritas: `CadastrarPaciente`, `AgendarConsulta` | só `UNAVAILABLE` (a requisição não chegou a ser processada) |
+| Erros de negócio (`INVALID_ARGUMENT`, `NOT_FOUND`, `ALREADY_EXISTS`) | nunca |
+
+**Circuit breaker** por serviço de destino (Gateway: `agenda` e `pacientes`; agenda: `pacientes`), aplicado por fora do retry, de modo que cada requisição conta uma vez. Nas últimas 5 requisições, com pelo menos 3 registradas, o circuito abre se 50% falharem. Fica aberto por 15 s, respondendo na hora sem contatar o serviço; depois libera 2 chamadas de teste (meio-aberto) e fecha se elas derem certo. Só `UNAVAILABLE` e `DEADLINE_EXCEEDED` contam como falha.
+
+**Sem retry em cascata:** quando o paciente-service falha durante um agendamento, a agenda responde com o trailer gRPC `falha-dependencia: pacientes`. O Gateway não repete essa chamada e não a conta contra o circuito da agenda.
+
+**Degradação graciosa:**
+
+| Serviço fora do ar | Continua funcionando | Responde 503 |
+|---|---|---|
+| paciente-service | ver horários, listar consultas | cadastrar/listar pacientes, agendar |
+| agenda-service | cadastrar/listar pacientes | ver horários, listar consultas, agendar |
+
+Mensagem do 503: "Serviço de pacientes (ou de agenda) temporariamente indisponível. Tente novamente em instantes."
+
+**Coerência dos tempos:** o pior caso da agenda esperando o paciente é 1 s + 0,5 s + 1 s + 1 s + 1 s = 4,5 s, abaixo dos 5 s que o Gateway espera pela agenda. Além disso, o gRPC propaga o deadline do Gateway para a chamada agenda → paciente.
+
+**Falha simulada (`FALHA_TAXA`):** no paciente-service e no agenda-service, um interceptor gRPC responde `UNAVAILABLE` em `FALHA_TAXA`% das chamadas (0 a 100, padrão 0) antes de executar qualquer lógica. Com 50, o retry salva quase todas as requisições; com 100, o serviço fica efetivamente fora e o circuito abre.
+
+**Logs:** cada tentativa de retry, cada mudança de estado do circuito (FECHADO → ABERTO → MEIO-ABERTO → FECHADO) e cada falha simulada são registradas com o prefixo `[RESILIENCIA]`. No Cloud Logging, basta buscar por `RESILIENCIA`.
 
 ---
 
@@ -176,6 +210,16 @@ Gera os jars:
 | `APP_USERNAME` / `APP_PASSWORD` | gateway | `admin` / `admin` |
 | `JWT_SECRET` | gateway | segredo didático (32+ bytes) |
 | `JWT_EXPIRATION_SECONDS` | gateway | `3600` |
+| `PACIENTE_GRPC_DEADLINE` | agenda | `1s` (prazo de cada tentativa ao paciente-service) |
+| `RETRY_TENTATIVAS` | gateway, agenda | `3` |
+| `RETRY_ESPERA_INICIAL` | gateway, agenda | `500ms` |
+| `RETRY_MULTIPLICADOR` | gateway, agenda | `2` |
+| `CIRCUITO_JANELA` | gateway, agenda | `5` (requisições consideradas) |
+| `CIRCUITO_MINIMO_CHAMADAS` | gateway, agenda | `3` |
+| `CIRCUITO_TAXA_FALHA` | gateway, agenda | `50` (%) |
+| `CIRCUITO_TEMPO_ABERTO` | gateway, agenda | `15s` |
+| `CIRCUITO_CHAMADAS_MEIO_ABERTO` | gateway, agenda | `2` |
+| `FALHA_TAXA` | paciente, agenda | `0` (desligado; 0 a 100 = % de chamadas que falham de propósito) |
 
 ### Três terminais
 

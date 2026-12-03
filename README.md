@@ -17,7 +17,8 @@ Sistema de agendamento de consultas de uma clínica odontológica, construído p
 7. [Execução local](#execução-local)
 8. [Implantação no Google Cloud (Cloud Run)](#implantação-no-google-cloud-cloud-run)
 9. [Roteiro de demonstração (15 min)](#roteiro-de-demonstração-15-min)
-10. [Estrutura do repositório](#estrutura-do-repositório)
+10. [Equipe](#equipe)
+11. [Estrutura do repositório](#estrutura-do-repositório)
 
 ---
 
@@ -348,6 +349,16 @@ resource.type="cloud_run_revision"
 | 13:00 – 15:00 | Conclusão e perguntas | — |
 
 Antes de apresentar: iniciar a instância do Cloud SQL com antecedência e fazer um teste completo.
+
+---
+
+## Equipe
+
+| Integrante | Matrícula | Responsabilidade na etapa final |
+| --- | ---: | --- |
+| Daniel Soares de Jesus | 202107006 | Resiliência (retry, circuit breaker, falha simulada) e scripts do banco |
+| Matheus Felipe Araújo de Moraes | 202204398 | Implantação no Cloud Run e Cloud SQL, variáveis de ambiente e documentação |
+| Murilo Bernardo | 202203524 | Contêineres (Dockerfiles multi-stage), build e publicação no Artifact Registry |
 
 ---
 

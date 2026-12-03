@@ -11,6 +11,9 @@ const PROCEDIMENTOS = {
 
 let horarioEscolhido = null;
 let alertaTimer = null;
+let pacientesCarregados = [];
+let consultasCarregadas = [];
+const normalizarBusca = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
 /* ---------- Sessão ---------- */
 const getToken = () => sessionStorage.getItem('accessToken');
@@ -73,8 +76,24 @@ const sucesso = (m) => alerta(m, 'ok');
 function mostrarTela(nome) {
   document.querySelectorAll('.view').forEach((v) => { v.hidden = v.id !== 'view-' + nome; });
   $('nav').hidden = nome === 'login';
+  $('app-shell').hidden = nome === 'login';
+  const destino = nome === 'login' ? document.querySelector('#view-login .auth-inner') : $('view-' + nome);
+  const mensagem = $('alerta');
+  const referencia = nome === 'login' ? $('form-login') : destino.querySelector('.page-head').nextElementSibling;
+  destino.insertBefore(mensagem, referencia);
+  const rodape = $('http-badge').closest('footer');
+  (nome === 'login' ? document.querySelector('#view-login .auth') : document.querySelector('#app-shell .main')).appendChild(rodape);
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('ativo', b.dataset.view === nome));
   $('alerta').hidden = true;
+  if (nome === 'login') {
+    pacientesCarregados = [];
+    consultasCarregadas = [];
+    $('busca-paciente').value = '';
+    $('busca-consulta').value = '';
+    $('filtro-procedimento').value = '';
+    $('lista-pacientes').replaceChildren();
+    $('lista-consultas').replaceChildren();
+  }
   if (nome === 'pacientes') carregarPacientes().catch(erro);
   if (nome === 'agendar') prepararAgendar();
   if (nome === 'consultas') carregarConsultas().catch(erro);
@@ -131,9 +150,17 @@ function sair() {
 
 /* ---------- Pacientes ---------- */
 async function carregarPacientes() {
-  const lista = await api('GET', '/pacientes');
+  pacientesCarregados = await api('GET', '/pacientes');
+  renderizarPacientes();
+}
+
+function renderizarPacientes() {
+  const busca = normalizarBusca($('busca-paciente').value);
+  const cpf = soDigitos(busca);
+  const porCpf = cpf.length > 0 && /^[\d.\-\s]+$/.test(busca);
+  const lista = pacientesCarregados.filter(p => !busca || normalizarBusca(p.nome).includes(busca) || (porCpf && soDigitos(String(p.cpf || '')).includes(cpf)));
   const tbody = $('lista-pacientes');
-  if (!lista.length) return linhaVazia(tbody, 4, 'Nenhum paciente cadastrado.');
+  if (!lista.length) return linhaVazia(tbody, 4, busca ? 'Nenhum paciente corresponde à busca.' : 'Nenhum paciente cadastrado.');
   tbody.innerHTML = '';
   lista.forEach((p) => {
     const tr = document.createElement('tr');
@@ -222,9 +249,16 @@ async function agendar(ev) {
 /* ---------- Consultas ---------- */
 async function carregarConsultas() {
   const data = $('filtro-data').value;
-  const lista = await api('GET', '/consultas' + (data ? '?data=' + encodeURIComponent(data) : ''));
+  consultasCarregadas = await api('GET', '/consultas' + (data ? '?data=' + encodeURIComponent(data) : ''));
+  renderizarConsultas();
+}
+
+function renderizarConsultas() {
+  const busca = normalizarBusca($('busca-consulta').value);
+  const procedimento = $('filtro-procedimento').value;
+  const lista = consultasCarregadas.filter(c => (!busca || normalizarBusca(c.pacienteNome).includes(busca)) && (!procedimento || c.procedimento === procedimento));
   const tbody = $('lista-consultas');
-  if (!lista.length) return linhaVazia(tbody, 5, 'Nenhuma consulta encontrada.');
+  if (!lista.length) return linhaVazia(tbody, 5, busca || procedimento ? 'Nenhuma consulta corresponde aos filtros.' : 'Nenhuma consulta encontrada.');
   tbody.innerHTML = '';
   lista.forEach((c) => {
     const tr = document.createElement('tr');
@@ -248,7 +282,15 @@ function init() {
   $('ag-data').addEventListener('change', carregarHorarios);
 
   $('filtro-data').addEventListener('change', () => carregarConsultas().catch(erro));
-  $('btn-limpar').addEventListener('click', () => { $('filtro-data').value = ''; carregarConsultas().catch(erro); });
+  $('busca-paciente').addEventListener('input', renderizarPacientes);
+  $('busca-consulta').addEventListener('input', renderizarConsultas);
+  $('filtro-procedimento').addEventListener('change', renderizarConsultas);
+  $('btn-limpar').addEventListener('click', () => {
+    $('filtro-data').value = '';
+    $('busca-consulta').value = '';
+    $('filtro-procedimento').value = '';
+    carregarConsultas().catch(erro);
+  });
 
   mostrarTela(getToken() ? 'pacientes' : 'login');
 }
